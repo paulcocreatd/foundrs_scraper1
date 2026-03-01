@@ -44,9 +44,33 @@ RETRY_DELAY = 10.0       # seconds to wait after a 429
 
 OUTPUT_DIR = "output"
 
-HEADERS = {
-    "User-Agent": "UKBusinessScraper/1.0 (open-source research tool)"
-}
+USER_AGENT = "UKBusinessScraper/1.0 (open-source research tool)"
+HEADERS = {"User-Agent": USER_AGENT}
+
+# Reddit OAuth — used automatically when env vars are set (required for cloud/CI)
+REDDIT_CLIENT_ID = os.environ.get("REDDIT_CLIENT_ID", "")
+REDDIT_CLIENT_SECRET = os.environ.get("REDDIT_CLIENT_SECRET", "")
+
+
+def get_headers() -> dict:
+    """Return headers, using OAuth bearer token if credentials are available."""
+    if REDDIT_CLIENT_ID and REDDIT_CLIENT_SECRET:
+        try:
+            auth = requests.auth.HTTPBasicAuth(REDDIT_CLIENT_ID, REDDIT_CLIENT_SECRET)
+            resp = requests.post(
+                "https://www.reddit.com/api/v1/access_token",
+                auth=auth,
+                data={"grant_type": "client_credentials"},
+                headers={"User-Agent": USER_AGENT},
+                timeout=15,
+            )
+            resp.raise_for_status()
+            token = resp.json()["access_token"]
+            print("  OAuth: authenticated successfully")
+            return {"Authorization": f"bearer {token}", "User-Agent": USER_AGENT}
+        except Exception as exc:
+            print(f"  [WARN] OAuth failed ({exc}), falling back to unauthenticated")
+    return HEADERS
 
 CATEGORIES = {
     "Company Formation & Registration": [
@@ -142,15 +166,19 @@ FALLBACK_CATEGORY = "General Business"
 # SECTION 2: SCRAPING LAYER
 # ==============================================================
 
-def fetch_page(subreddit: str, sort: str, after: str | None = None, _retry: int = 0) -> dict | None:
+def fetch_page(subreddit: str, sort: str, after: str | None = None, _retry: int = 0,
+               headers: dict | None = None) -> dict | None:
     """Fetch one page of posts from Reddit JSON API. Returns parsed JSON or None on error."""
-    url = f"https://www.reddit.com/r/{subreddit}/{sort}.json"
+    # Use oauth.reddit.com when authenticated, otherwise www.reddit.com
+    base = "https://oauth.reddit.com" if (headers and "Authorization" in headers) else "https://www.reddit.com"
+    url = f"{base}/r/{subreddit}/{sort}.json"
     params: dict = {"limit": POSTS_PER_REQUEST}
     if after:
         params["after"] = after
+    h = headers or HEADERS
 
     try:
-        resp = requests.get(url, headers=HEADERS, params=params, timeout=15)
+        resp = requests.get(url, headers=h, params=params, timeout=15)
     except requests.RequestException as exc:
         print(f"  [ERROR] Network error fetching {url}: {exc}")
         return None
@@ -165,7 +193,7 @@ def fetch_page(subreddit: str, sort: str, after: str | None = None, _retry: int 
         if _retry == 0:
             print(f"  [WARN] Rate limited (429) — waiting {RETRY_DELAY}s then retrying...")
             time.sleep(RETRY_DELAY)
-            return fetch_page(subreddit, sort, after, _retry=1)
+            return fetch_page(subreddit, sort, after, _retry=1, headers=headers)
         else:
             print(f"  [WARN] Rate limited again on {url} — skipping page")
             return None
@@ -180,13 +208,13 @@ def fetch_page(subreddit: str, sort: str, after: str | None = None, _retry: int 
         return None
 
 
-def scrape_subreddit(subreddit: str, sort: str, target: int) -> list[dict]:
+def scrape_subreddit(subreddit: str, sort: str, target: int, headers: dict | None = None) -> list[dict]:
     """Paginate through one subreddit/sort combination until target is reached."""
     posts: list[dict] = []
     after: str | None = None
 
     while len(posts) < target:
-        data = fetch_page(subreddit, sort, after)
+        data = fetch_page(subreddit, sort, after, headers=headers)
         time.sleep(RATE_LIMIT_DELAY)
 
         if data is None:
@@ -231,11 +259,12 @@ def scrape_subreddit(subreddit: str, sort: str, target: int) -> list[dict]:
 def scrape_all() -> list[dict]:
     """Scrape all configured subreddits × sort modes and return combined raw posts."""
     all_posts: list[dict] = []
+    headers = get_headers()
 
     for subreddit in SUBREDDITS:
         for sort in SORT_MODES:
             print(f"  Fetching r/{subreddit}/{sort}...", end=" ", flush=True)
-            posts = scrape_subreddit(subreddit, sort, TARGET_PER_SORT)
+            posts = scrape_subreddit(subreddit, sort, TARGET_PER_SORT, headers=headers)
             print(f"{len(posts)} posts")
             all_posts.extend(posts)
 
