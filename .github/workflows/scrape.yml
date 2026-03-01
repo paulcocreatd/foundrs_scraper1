@@ -1,0 +1,40 @@
+name: Scrape and Publish
+
+on:
+  schedule:
+    - cron: '0 7 * * 1'   # Every Monday at 7am UTC
+  workflow_dispatch:        # Allow manual trigger from GitHub website
+  push:
+    branches: [main]        # Also run when you push code changes
+
+jobs:
+  scrape:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Check out repo
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install requests
+
+      - name: Run scraper
+        run: python3 scraper.py
+
+      - name: Copy latest report to index.html
+        run: cp output/report_*.html index.html
+
+      - name: Publish to GitHub Pages
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add index.html
+          git diff --staged --quiet || git commit -m "Update report $(date -u +%Y-%m-%d)"
+          git push
